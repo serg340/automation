@@ -1,31 +1,27 @@
-# Document Workflow Automation
+# Автоматизація документообігу
 
-Offline demonstration of document deduplication, reliable imports and stable event identity. All cases, messages, documents and identifiers are synthetic.
+Офлайн-прототип обліку документів, захисту від дублювання та збереження ідентичності подій. Усі справи, повідомлення, документи й ідентифікатори вигадані.
 
-## What the demo shows
+## Можливості демонстрації
 
-- SHA-256 content deduplication: three messages reference two distinct document contents.
-- Idempotent imports: a second run preserves SQLite bytes and the generated dashboard.
-- Stable event UUIDs: editing an event does not change its identity.
-- Conflicting message IDs are rejected; SQLite foreign keys protect relationships.
+- Дедуплікація за SHA-256: три повідомлення посилаються на два унікальні вмісти документів.
+- Ідемпотентність: повторний імпорт зберігає байти SQLite та інформаційну панель.
+- Постійні UUID: редагування події не змінює її ідентифікатор.
+- Конфліктні ідентифікатори повідомлень відхиляються, зовнішні ключі SQLite захищають зв'язки.
 
-## Run locally
+## Запуск
 
-Python 3.10+; standard library only. No credentials, accounts or network access are required.
+Python 3.10 або новіший. Лише стандартна бібліотека, без облікових записів, ключів і доступу до мережі.
 
 ```bash
 python -B demo.py --output demo-output
 python -B -m unittest -v
 ```
 
-Open `demo-output/dashboard.html` in your browser. A pre-generated synthetic example is available in [preview.html](preview.html) (download and open locally).
+Відкрийте `demo-output/dashboard.html`. [Готовий приклад українською](preview.html) можна завантажити й відкрити в браузері. Це локалізоване відображення тих самих синтетичних результатів. Технічний код і його автоматично згенерована панель збережені без змін.
 
-## Українською
+## Межі прототипу
 
-Демонстраційний прототип автоматизації документообігу: виявлення однакового вмісту за SHA-256, захист від повторного імпорту та збереження ідентифікаторів подій. Усі дані вигадані.
+Програма працює лише з вбудованими прикладами. Інтеграція пошти, архівування реальних документів, контроль строків та резервування потребують окремого налаштування й перевірки під клієнта. Це не готова система для виробничого використання.
 
-**Межі демонстрації:** програма працює лише з вбудованими синтетичними прикладами. Інтеграція пошти, архівування реальних документів, контроль строків та резервування потребують окремого налаштування під клієнта. Це не готова система для виробничого використання.
-
-## Scope
-
-This is a technical proof of concept, not a production-ready application. Real email ingestion, document storage, deadlines and backups require separate implementation and validation for each client.
+[Опис послуг](index.html) · [Контакт для замовлень](mailto:sergeyprosk@gmail.com)
