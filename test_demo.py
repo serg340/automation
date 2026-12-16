@@ -4,7 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from demo import FIXTURES, event_id, import_fixtures, initialize, run
+from demo import FIXTURES, event_id, import_fixtures, initialize, run, verify_file, verify_integrity
 
 
 class DemoTests(unittest.TestCase):
@@ -39,6 +39,59 @@ class DemoTests(unittest.TestCase):
             import_fixtures(db)
             self.assertEqual(db.execute("SELECT id,description FROM event WHERE message_id=?", (uid,)).fetchone(),
                              (event_id(uid), "Edited synthetic label"))
+
+
+    def test_read_only_integrity_and_missing_file(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            run(root)
+            index = root / "synthetic-index.sqlite3"
+            before = index.read_bytes()
+            verify_file(index)
+            self.assertEqual(index.read_bytes(), before)
+            absent = root / "absent.sqlite3"
+            with self.assertRaises(sqlite3.OperationalError):
+                verify_file(absent)
+            self.assertFalse(absent.exists())
+
+    def test_modified_document_is_rejected_without_rewriting_dashboard(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            run(root)
+            index = root / "synthetic-index.sqlite3"
+            dashboard = (root / "dashboard.html").read_bytes()
+            with closing(sqlite3.connect(index)) as db, db:
+                db.execute("UPDATE document SET content=?", (b"Corrupted synthetic content",))
+            before = index.read_bytes()
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                verify_file(index)
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                run(root)
+            self.assertEqual(index.read_bytes(), before)
+            self.assertEqual((root / "dashboard.html").read_bytes(), dashboard)
+
+    def test_missing_event_is_rejected(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            initialize(db)
+            import_fixtures(db)
+            db.execute("DELETE FROM event WHERE message_id=?", (FIXTURES[0][1],))
+            with self.assertRaisesRegex(ValueError, "event identity"):
+                verify_integrity(db)
+
+    def test_conflicting_batch_rolls_back_new_records(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            initialize(db)
+            import_fixtures(db)
+            reg, uid, name, _ = FIXTURES[0]
+            before = db.serialize() if hasattr(db, "serialize") else list(db.iterdump())
+            with self.assertRaises(ValueError):
+                import_fixtures(db, [
+                    ("DEMO-NEW", "demo-new", "new.txt", b"New synthetic document"),
+                    (reg, uid, name, b"Conflicting synthetic document"),
+                ])
+            after = db.serialize() if hasattr(db, "serialize") else list(db.iterdump())
+            self.assertEqual(after, before)
+            verify_integrity(db)
 
 
 if __name__ == "__main__":

@@ -49,6 +49,28 @@ def import_fixtures(db, items=FIXTURES):
             db.execute("INSERT INTO event VALUES(?,?,?)", (event_id(message_id), message_id, "Receipt indexed"))
 
 
+def verify_integrity(db):
+    """Check the synthetic index without changing any records."""
+    if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+        raise ValueError("SQLite integrity check failed")
+    if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise ValueError("Broken reference in synthetic index")
+    for digest, content in db.execute("SELECT sha, content FROM document"):
+        if not isinstance(content, bytes) or sha256(content).hexdigest() != digest:
+            raise ValueError("Document SHA-256 mismatch")
+    for message_id, stored_id in db.execute(
+            "SELECT m.id, e.id FROM message m LEFT JOIN event e ON e.message_id=m.id"):
+        if stored_id != event_id(message_id):
+            raise ValueError("Missing or inconsistent event identity")
+
+
+def verify_file(path):
+    """Open an existing index read-only; never create a missing database."""
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        verify_integrity(db)
+
+
 def render(db):
     rows = db.execute("""SELECT m.reg_id,e.description,m.id,m.filename,m.sha
                        FROM message m JOIN event e ON e.message_id=m.id ORDER BY m.id""")
@@ -71,7 +93,9 @@ def run(directory):
     directory.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(directory / "synthetic-index.sqlite3")) as db:
         initialize(db)
+        verify_integrity(db)
         import_fixtures(db)
+        verify_integrity(db)
         page = render(db)
     target = directory / "dashboard.html"
     if not target.is_file() or target.read_text(encoding="utf-8") != page:
@@ -80,5 +104,15 @@ def run(directory):
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
-    run(parser.parse_args().output)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--output", type=Path, help="Generate the synthetic demo")
+    mode.add_argument("--verify", type=Path, help="Verify an existing SQLite index read-only")
+    args = parser.parse_args()
+    try:
+        if args.verify is not None:
+            verify_file(args.verify)
+            print("Synthetic index integrity: OK")
+        else:
+            run(args.output)
+    except (ValueError, sqlite3.Error) as exc:
+        parser.exit(1, f"Integrity or database error: {exc}\n")
