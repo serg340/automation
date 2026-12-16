@@ -4,7 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from demo import FIXTURES, event_id, import_fixtures, initialize, run, verify_file, verify_integrity
+from demo import FIXTURES, event_id, import_fixtures, initialize, run, verify_file, verify_integrity, verified_copy
 
 
 class DemoTests(unittest.TestCase):
@@ -92,6 +92,82 @@ class DemoTests(unittest.TestCase):
             after = db.serialize() if hasattr(db, "serialize") else list(db.iterdump())
             self.assertEqual(after, before)
             verify_integrity(db)
+
+
+    def test_backup_and_restore_preserve_edited_event(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            run(root)
+            index = root / "synthetic-index.sqlite3"
+            backup = root / "backup.sqlite3"
+            restored = root / "restored.sqlite3"
+            with closing(sqlite3.connect(index)) as db, db:
+                db.execute("UPDATE event SET description=? WHERE message_id=?",
+                           ("Saved synthetic edit", FIXTURES[0][1]))
+            before = index.read_bytes()
+            verified_copy(index, backup)
+            self.assertEqual(index.read_bytes(), before)
+            saved = backup.read_bytes()
+            # Simulate a later edit; restoration must recover the earlier snapshot.
+            with closing(sqlite3.connect(index)) as db, db:
+                db.execute("UPDATE event SET description='Later edit'")
+            verified_copy(backup, restored)
+            self.assertEqual(backup.read_bytes(), saved)
+            with closing(sqlite3.connect(backup)) as db1, closing(sqlite3.connect(restored)) as db2:
+                self.assertEqual(list(db1.iterdump()), list(db2.iterdump()))
+                self.assertEqual(db2.execute("SELECT description FROM event WHERE message_id=?",
+                                             (FIXTURES[0][1],)).fetchone()[0], "Saved synthetic edit")
+            verify_file(restored)
+
+    def test_copy_refuses_existing_destination(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            run(root)
+            index = root / "synthetic-index.sqlite3"
+            destination = root / "existing.sqlite3"
+            destination.write_bytes(b"Do not overwrite")
+            with self.assertRaises(FileExistsError):
+                verified_copy(index, destination)
+            self.assertEqual(destination.read_bytes(), b"Do not overwrite")
+            original = index.read_bytes()
+            with self.assertRaises(FileExistsError):
+                verified_copy(index, index)
+            self.assertEqual(index.read_bytes(), original)
+
+    def test_copy_rejects_corrupt_and_missing_sources(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            run(root)
+            index = root / "synthetic-index.sqlite3"
+            destination = root / "backup.sqlite3"
+            with closing(sqlite3.connect(index)) as db, db:
+                db.execute("UPDATE document SET content=?", (b"Corrupt synthetic content",))
+            before = index.read_bytes()
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                verified_copy(index, destination)
+            self.assertFalse(destination.exists())
+            self.assertEqual(index.read_bytes(), before)
+            missing = root / "missing.sqlite3"
+            with self.assertRaises(sqlite3.OperationalError):
+                verified_copy(missing, destination)
+            self.assertFalse(missing.exists())
+            self.assertFalse(destination.exists())
+            self.assertEqual(list(root.glob(".workflow-copy-*")), [])
+
+    def test_backup_includes_committed_wal_data(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            run(root)
+            index = root / "synthetic-index.sqlite3"
+            backup = root / "backup.sqlite3"
+            with closing(sqlite3.connect(index)) as writer:
+                writer.execute("PRAGMA journal_mode=WAL")
+                with writer:
+                    writer.execute("UPDATE event SET description='Committed WAL edit'")
+                verified_copy(index, backup)
+                with closing(sqlite3.connect(backup)) as snapshot:
+                    self.assertEqual(snapshot.execute("SELECT DISTINCT description FROM event").fetchall(),
+                                     [("Committed WAL edit",)])
 
 
 if __name__ == "__main__":

@@ -4,7 +4,9 @@ from contextlib import closing
 from hashlib import sha256
 from html import escape
 from pathlib import Path
+import os
 import sqlite3
+from tempfile import TemporaryDirectory
 from uuid import NAMESPACE_URL, uuid5
 
 
@@ -71,6 +73,29 @@ def verify_file(path):
         verify_integrity(db)
 
 
+def verified_copy(source, destination):
+    """Snapshot an existing index using SQLite's backup API, without overwriting."""
+    source = Path(source).resolve()
+    destination = Path(destination)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError("Destination already exists")
+    # Keep the temporary database on the destination filesystem.
+    # The parent must already exist. Never modify the source database.
+    with TemporaryDirectory(prefix=".workflow-copy-", dir=destination.parent) as scratch:
+        snapshot = Path(scratch) / "snapshot.sqlite3"
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
+            # A read transaction ensures validation and backup use the same snapshot.
+            src.execute("BEGIN")
+            verify_integrity(src)
+            with closing(sqlite3.connect(snapshot)) as dst:
+                src.backup(dst)
+                verify_integrity(dst)
+        verify_file(snapshot)
+        # Publish exclusively: even a competing writer cannot be overwritten.
+        # Filesystems without hard-link support fail safely.
+        os.link(snapshot, destination)
+
+
 def render(db):
     rows = db.execute("""SELECT m.reg_id,e.description,m.id,m.filename,m.sha
                        FROM message m JOIN event e ON e.message_id=m.id ORDER BY m.id""")
@@ -107,12 +132,21 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--output", type=Path, help="Generate the synthetic demo")
     mode.add_argument("--verify", type=Path, help="Verify an existing SQLite index read-only")
+    mode.add_argument("--backup", type=Path, help="Snapshot an existing synthetic index")
+    mode.add_argument("--restore", type=Path, help="Restore a verified backup to a new file")
+    parser.add_argument("--destination", type=Path, help="New SQLite file for backup or restore")
     args = parser.parse_args()
+    copy_mode = args.backup is not None or args.restore is not None
+    if copy_mode != (args.destination is not None):
+        parser.error("--destination is required only with --backup or --restore")
     try:
         if args.verify is not None:
             verify_file(args.verify)
             print("Synthetic index integrity: OK")
+        elif copy_mode:
+            verified_copy(args.backup if args.backup is not None else args.restore, args.destination)
+            print("Verified SQLite copy: OK")
         else:
             run(args.output)
-    except (ValueError, sqlite3.Error) as exc:
+    except (ValueError, sqlite3.Error, OSError) as exc:
         parser.exit(1, f"Integrity or database error: {exc}\n")
